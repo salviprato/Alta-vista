@@ -459,16 +459,8 @@
         minimumFractionDigits: 2, maximumFractionDigits: 2
     });
     function filasReporte(reporte) {
-        const filas = [];
-        for (const grupo of reporte.grupos) {
-            filas.push(['', grupo.nombre, '', '', null]);
-            for (const gasto of grupo.gastos) {
-                filas.push([fechaGasto(gasto).split('-').reverse().join('/'), grupo.nombre,
-                    gasto.detalle || '', gasto.pagador || '-', importeCentavos(gasto) / 100]);
-            }
-            filas.push(['', '', '', 'Subtotal ' + grupo.nombre, grupo.centavos / 100]);
-        }
-        filas.push(['', '', '', 'TOTAL DEL PERÍODO', reporte.centavos / 100]);
+        const filas = reporte.grupos.map(grupo => [grupo.nombre, grupo.centavos / 100]);
+        filas.push(['TOTAL DEL PERÍODO', reporte.centavos / 100]);
         return filas;
     }
 
@@ -490,17 +482,16 @@
                 documento.setTextColor(100);
                 documento.text(reporte.tituloPeriodo, 14, periodoY);
                 documento.autoTable({
-                    head: [['Fecha', 'Rubro', 'Descripción', 'Pagado por', 'Monto (ARS)']],
-                    body: filas.map(fila => [...fila.slice(0, 4), fila[4] === null ? '' : montoReporte(Math.round(fila[4] * 100))]),
+                    head: [['Rubro', 'Total (ARS)']],
+                    body: filas.map(fila => [fila[0], montoReporte(Math.round(fila[1] * 100))]),
                     startY: periodoY + 7,
                     headStyles: {fillColor: [0, 0, 0]},
-                    columnStyles: {4: {halign: 'right'}},
+                    columnStyles: {1: {halign: 'right'}},
                     didParseCell: celda => {
                         if (celda.section !== 'body') return;
-                        const fila = filas[celda.row.index];
-                        if (fila[4] === null || !fila[0]) {
+                        if (celda.row.index === filas.length - 1) {
                             celda.cell.styles.fontStyle = 'bold';
-                            celda.cell.styles.fillColor = fila[4] === null ? [225, 225, 225] : [245, 245, 245];
+                            celda.cell.styles.fillColor = [225, 225, 225];
                         }
                     }
                 });
@@ -509,12 +500,12 @@
                 const worksheet = XLSX.utils.aoa_to_sheet([
                     ['Reporte: ' + reporte.nombreObra],
                     [reporte.tituloPeriodo], [],
-                    ['Fecha', 'Rubro', 'Descripción', 'Pagado por', 'Monto (ARS)'],
+                    ['Rubro', 'Total (ARS)'],
                     ...filas
                 ]);
-                worksheet['!cols'] = [{wch: 12}, {wch: 24}, {wch: 40}, {wch: 32}, {wch: 20}];
+                worksheet['!cols'] = [{wch: 32}, {wch: 22}];
                 filas.forEach((fila, indice) => {
-                    const celda = worksheet[XLSX.utils.encode_cell({r: indice + 4, c: 4})];
+                    const celda = worksheet[XLSX.utils.encode_cell({r: indice + 4, c: 1})];
                     if (celda) celda.z = '"$"#,##0.00';
                 });
                 const workbook = XLSX.utils.book_new();
