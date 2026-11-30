@@ -187,6 +187,10 @@
             </table>
         </div>
 
+        <div style="text-align: center; margin-top: 16px;">
+            <button type="button" id="btn-cargar-mas" class="btn-text" aria-controls="lista-gastos" hidden>Cargar 10 más</button>
+        </div>
+
         <div class="totales-footer">
             <div class="total-box">
                 <span>Inversión Total Registrada</span>
@@ -218,6 +222,12 @@
     let chartInstance = null; 
     let gastosActualesEnMemoria = [];
     let gastosVisuales = []; 
+    let cantidadGastosVisibles = 10;
+    const btnCargarMas = document.getElementById('btn-cargar-mas');
+    btnCargarMas.onclick = () => {
+        cantidadGastosVisibles += 10;
+        renderizarTablaYGrafico();
+    };
 
     // Referencias DOM
     const panelGastos = document.getElementById('panel-gastos');
@@ -333,6 +343,10 @@
 
         gastosVisuales.forEach(g => {
             tArs += g.precio;
+            gFechas[g.fechaStr] = (gFechas[g.fechaStr] || 0) + g.precio;
+        });
+
+        gastosVisuales.slice(0, cantidadGastosVisibles).forEach(g => {
             const tr = document.createElement('tr');
             tr.innerHTML = `
                 <td style="color:var(--text-muted)">${g.fechaStr}</td>
@@ -345,8 +359,8 @@
                     <button class="btn-text" style="color: #000000; margin-left: 5px;" onclick="window.borrarGasto('${g.id}')">X</button>
                 </td>`;
             lista.appendChild(tr);
-            gFechas[g.fechaStr] = (gFechas[g.fechaStr] || 0) + g.precio;
         });
+        btnCargarMas.hidden = cantidadGastosVisibles >= gastosVisuales.length;
 
         document.getElementById('total-gastos-ars').textContent = tArs.toLocaleString('es-AR', { minimumFractionDigits: 2 });
         actualizarGrafico(gFechas);
