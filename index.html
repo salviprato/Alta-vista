@@ -159,28 +159,15 @@
 
         <div class="export-toolbar">
             <h3>Exportar Registro</h3>
-            <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0;">Seleccione el rango de fechas que desea incluir en la descarga.</p>
+            <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0;">Seleccione el mes y año. Los gastos se agrupan por rubro; el mes en curso incluye lo registrado hasta hoy.</p>
             <div class="export-controls">
                 <div class="form-group" style="margin: 0;">
-                    <label>Desde:</label>
-                    <input type="date" id="exportar-desde">
-                </div>
-                <div class="form-group" style="margin: 0;">
-                    <label>Hasta:</label>
-                    <input type="date" id="exportar-hasta">
+                    <label for="exportar-periodo">Mes y año</label>
+                    <input type="month" id="exportar-periodo" required>
                 </div>
                 <button id="btn-exportar-pdf" class="btn-text">Descargar PDF</button>
                 <button id="btn-exportar-excel" class="btn-text">Descargar Excel</button>
 
-                <div class="form-group" style="margin: 0; margin-left: auto;">
-                    <label>Ordenar listado por:</label>
-                    <select id="orden-gastos" style="width: auto;">
-                        <option value="fecha_desc">Más recientes</option>
-                        <option value="fecha_asc">Más antiguos</option>
-                        <option value="valor_desc">Mayor valor</option>
-                        <option value="valor_asc">Menor valor</option>
-                    </select>
-                </div>
             </div>
         </div>
 
@@ -211,7 +198,7 @@
 
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-app.js";
-    import { getFirestore, collection, addDoc, onSnapshot, query, where, orderBy, serverTimestamp, doc, updateDoc, deleteDoc, getDocs, arrayUnion } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
+    import { getFirestore, collection, addDoc, onSnapshot, query, where, orderBy, serverTimestamp, doc, updateDoc, deleteDoc, getDocs, getDocsFromServer, arrayUnion } from "https://www.gstatic.com/firebasejs/12.12.1/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyC9oJsoZoP65eBc2yRE9Kqe2zBSaZRk6WM",
@@ -237,7 +224,7 @@
     const tituloObraActiva = document.getElementById('titulo-obra-activa');
     const formGasto = document.getElementById('form-gasto');
     const inputArs = document.getElementById('precio-gasto-ars');
-    const selectOrden = document.getElementById('orden-gastos');
+    const inputPeriodo = document.getElementById('exportar-periodo');
     const btnSubmitGasto = document.getElementById('btn-submit-gasto');
     const btnCancelarEdicion = document.getElementById('btn-cancelar-edicion');
     const inputIdEditando = document.getElementById('id-gasto-editando');
@@ -245,6 +232,28 @@
     function getTodayYYYYMMDD() {
         const d = new Date();
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    inputPeriodo.value = getTodayYYYYMMDD().slice(0, 7);
+    const normalizarRubro = valor => String(valor || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const rubros = Array.from(document.getElementById('categoria-gasto').options, (opcion, orden) => ({
+        clave: normalizarRubro(opcion.value), nombre: opcion.textContent.trim(), orden
+    }));
+    const rubrosPorClave = new Map();
+    rubros.forEach(rubro => {
+        rubrosPorClave.set(rubro.clave, rubro);
+        rubrosPorClave.set(normalizarRubro(rubro.nombre), rubro);
+    });
+    const obtenerRubro = categoria => rubrosPorClave.get(normalizarRubro(categoria)) || {
+        clave: normalizarRubro(categoria), nombre: categoria || 'Sin rubro', orden: rubros.length
+    };
+    const fechaGasto = gasto => gasto.fechaIso || String(gasto.fechaStr || '').split('/').reverse().join('-');
+    const importeCentavos = gasto => Math.round((Number(gasto.precio) || 0) * 100);
+    function compararGastos(a, b) {
+        const rubroA = obtenerRubro(a.categoria), rubroB = obtenerRubro(b.categoria);
+        return rubroA.orden - rubroB.orden
+            || rubroA.nombre.localeCompare(rubroB.nombre, 'es')
+            || fechaGasto(a).localeCompare(fechaGasto(b))
+            || String(a.id || '').localeCompare(String(b.id || ''));
     }
 
     function limpiarNumero(s) { return parseFloat(s.replace(/\./g, '').replace(',', '.')) || 0; }
@@ -316,21 +325,11 @@
         });
     }
 
-    selectOrden.addEventListener('change', renderizarTablaYGrafico);
-
     function renderizarTablaYGrafico() {
         const lista = document.getElementById('lista-gastos');
         let tArs = 0; lista.innerHTML = '';
         const gFechas = {};
-        const orden = selectOrden.value;
-
-        gastosVisuales = [...gastosActualesEnMemoria].sort((a,b) => {
-            let dA = a.fechaIso || '1970-01-01', dB = b.fechaIso || '1970-01-01';
-            if(orden === 'fecha_desc') return dB.localeCompare(dA);
-            if(orden === 'fecha_asc') return dA.localeCompare(dB);
-            if(orden === 'valor_desc') return b.precio - a.precio;
-            return a.precio - b.precio;
-        });
+        gastosVisuales = [...gastosActualesEnMemoria].sort(compararGastos);
 
         gastosVisuales.forEach(g => {
             tArs += g.precio;
@@ -413,79 +412,125 @@
         });
     }
 
-    // Exportación por Fecha
-    function obtenerGastosFiltrados() {
-        const desde = document.getElementById('exportar-desde').value;
-        const hasta = document.getElementById('exportar-hasta').value;
-
-        if (!desde || !hasta) {
-            alert("Por favor, selecciona una fecha de 'Desde' y 'Hasta' para poder descargar.");
-            return null;
+    function agruparGastosDelMes(gastos, periodo, hoy) {
+        const grupos = new Map();
+        for (const gasto of [...gastos].sort(compararGastos)) {
+            const fecha = fechaGasto(gasto);
+            const centavos = importeCentavos(gasto);
+            if (fecha.slice(0, 7) !== periodo || fecha > hoy || centavos === 0) continue;
+            const rubro = obtenerRubro(gasto.categoria);
+            if (!grupos.has(rubro.clave)) grupos.set(rubro.clave, {nombre: rubro.nombre, gastos: [], centavos: 0});
+            const grupo = grupos.get(rubro.clave);
+            grupo.gastos.push(gasto);
+            grupo.centavos += centavos;
         }
-        if (desde > hasta) {
-            alert("La fecha 'Desde' no puede ser mayor a la fecha 'Hasta'.");
-            return null;
-        }
-
-        const gastosFiltrados = gastosVisuales.filter(g => g.fechaIso >= desde && g.fechaIso <= hasta);
-        
-        if (gastosFiltrados.length === 0) {
-            alert("No hay gastos registrados en este rango de fechas.");
-            return null;
-        }
-        
-        return gastosFiltrados;
+        return [...grupos.values()].filter(grupo => grupo.centavos !== 0);
     }
 
-    document.getElementById('btn-exportar-pdf').onclick = () => {
-        const datos = obtenerGastosFiltrados();
-        if (!datos) return;
+    async function obtenerReporteMensual() {
+        const periodo = inputPeriodo.value;
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodo)) {
+            alert('Seleccioná el mes y año que querés exportar.');
+            return null;
+        }
+        if (!obraActivaId || !datosObraActiva) {
+            alert('Esperá a que se cargue la etapa antes de exportar.');
+            return null;
+        }
+        const hoy = getTodayYYYYMMDD();
+        const nombreObra = datosObraActiva.nombre;
+        const snapshot = await getDocsFromServer(query(collection(db, 'gastos'), where('obraId', '==', obraActivaId)));
+        const gastos = snapshot.docs.map(documento => ({id: documento.id, ...documento.data()}));
+        const grupos = agruparGastosDelMes(gastos, periodo, hoy);
+        if (!grupos.length) {
+            alert('No hay rubros con un total distinto de cero en el período seleccionado.');
+            return null;
+        }
+        const [anio, mes] = periodo.split('-').map(Number);
+        const nombrePeriodo = new Date(anio, mes - 1, 1).toLocaleDateString('es-AR', {month: 'long', year: 'numeric'});
+        const corte = periodo === hoy.slice(0, 7)
+            ? ' · Cargado hasta el ' + hoy.split('-').reverse().join('/')
+            : '';
+        return {periodo, nombreObra, grupos, tituloPeriodo: nombrePeriodo + corte,
+            centavos: grupos.reduce((total, grupo) => total + grupo.centavos, 0)};
+    }
 
-        const { jsPDF } = window.jspdf; const doc = new jsPDF();
-        const desdeStr = document.getElementById('exportar-desde').value.split('-').reverse().join('/');
-        const hastaStr = document.getElementById('exportar-hasta').value.split('-').reverse().join('/');
+    const montoReporte = centavos => '$' + (centavos / 100).toLocaleString('es-AR', {
+        minimumFractionDigits: 2, maximumFractionDigits: 2
+    });
+    function filasReporte(reporte) {
+        const filas = [];
+        for (const grupo of reporte.grupos) {
+            filas.push(['', grupo.nombre, '', '', null]);
+            for (const gasto of grupo.gastos) {
+                filas.push([fechaGasto(gasto).split('-').reverse().join('/'), grupo.nombre,
+                    gasto.detalle || '', gasto.pagador || '-', importeCentavos(gasto) / 100]);
+            }
+            filas.push(['', '', '', 'Subtotal ' + grupo.nombre, grupo.centavos / 100]);
+        }
+        filas.push(['', '', '', 'TOTAL DEL PERÍODO', reporte.centavos / 100]);
+        return filas;
+    }
 
-        doc.setFontSize(16); doc.text(`Reporte: ${datosObraActiva.nombre}`, 14, 20);
-        doc.setFontSize(11); doc.setTextColor(100); doc.text(`Período: ${desdeStr} al ${hastaStr}`, 14, 28);
-        
-        let suma = 0;
-        const rows = datos.map(g => {
-            suma += g.precio;
-            return [g.fechaStr, g.categoria, g.detalle, g.pagador, "$" + g.precio.toLocaleString('es-AR', { minimumFractionDigits: 2 })];
-        });
+    async function exportarReporte(formato) {
+        const botones = ['btn-exportar-pdf', 'btn-exportar-excel'].map(id => document.getElementById(id));
+        botones.forEach(boton => { boton.disabled = true; });
+        try {
+            const reporte = await obtenerReporteMensual();
+            if (!reporte) return;
+            const filas = filasReporte(reporte);
+            if (formato === 'pdf') {
+                const {jsPDF} = window.jspdf;
+                const documento = new jsPDF();
+                documento.setFontSize(16);
+                const titulo = documento.splitTextToSize('Reporte: ' + reporte.nombreObra, 180);
+                documento.text(titulo, 14, 20);
+                const periodoY = 20 + titulo.length * 7;
+                documento.setFontSize(10);
+                documento.setTextColor(100);
+                documento.text(reporte.tituloPeriodo, 14, periodoY);
+                documento.autoTable({
+                    head: [['Fecha', 'Rubro', 'Descripción', 'Pagado por', 'Monto (ARS)']],
+                    body: filas.map(fila => [...fila.slice(0, 4), fila[4] === null ? '' : montoReporte(Math.round(fila[4] * 100))]),
+                    startY: periodoY + 7,
+                    headStyles: {fillColor: [0, 0, 0]},
+                    columnStyles: {4: {halign: 'right'}},
+                    didParseCell: celda => {
+                        if (celda.section !== 'body') return;
+                        const fila = filas[celda.row.index];
+                        if (fila[4] === null || !fila[0]) {
+                            celda.cell.styles.fontStyle = 'bold';
+                            celda.cell.styles.fillColor = fila[4] === null ? [225, 225, 225] : [245, 245, 245];
+                        }
+                    }
+                });
+                documento.save('Reporte_' + reporte.periodo + '.pdf');
+            } else {
+                const worksheet = XLSX.utils.aoa_to_sheet([
+                    ['Reporte: ' + reporte.nombreObra],
+                    [reporte.tituloPeriodo], [],
+                    ['Fecha', 'Rubro', 'Descripción', 'Pagado por', 'Monto (ARS)'],
+                    ...filas
+                ]);
+                worksheet['!cols'] = [{wch: 12}, {wch: 24}, {wch: 40}, {wch: 32}, {wch: 20}];
+                filas.forEach((fila, indice) => {
+                    const celda = worksheet[XLSX.utils.encode_cell({r: indice + 4, c: 4})];
+                    if (celda) celda.z = '"$"#,##0.00';
+                });
+                const workbook = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(workbook, worksheet, 'Gastos');
+                XLSX.writeFile(workbook, 'Gastos_' + reporte.periodo + '.xlsx');
+            }
+        } catch (error) {
+            console.error('No se pudo exportar el reporte', error);
+            alert('No se pudo generar el archivo. Revisá la conexión y volvé a intentar.');
+        } finally {
+            botones.forEach(boton => { boton.disabled = false; });
+        }
+    }
+    document.getElementById('btn-exportar-pdf').onclick = () => exportarReporte('pdf');
+    document.getElementById('btn-exportar-excel').onclick = () => exportarReporte('excel');
 
-        doc.autoTable({ 
-            head: [["Fecha", "Rubro", "Descripción", "Pagador", "Monto (ARS)"]], 
-            body: rows, 
-            startY: 35,
-            headStyles: { fillColor: [0, 0, 0] },
-            columnStyles: { 4: { halign: 'right' } }
-        });
-
-        doc.setFontSize(12); doc.setTextColor(0);
-        doc.text(`Total en este período: $${suma.toLocaleString('es-AR', { minimumFractionDigits: 2 })}`, 14, doc.lastAutoTable.finalY + 10);
-        doc.save(`Reporte_${desdeStr.replace(/\//g,'-')}_al_${hastaStr.replace(/\//g,'-')}.pdf`);
-    };
-
-    document.getElementById('btn-exportar-excel').onclick = () => {
-        const datos = obtenerGastosFiltrados();
-        if (!datos) return;
-
-        const desdeStr = document.getElementById('exportar-desde').value.split('-').reverse().join('/');
-        const hastaStr = document.getElementById('exportar-hasta').value.split('-').reverse().join('/');
-
-        const datosExcel = datos.map(g => ({ 
-            "Fecha": g.fechaStr, "Rubro": g.categoria, 
-            "Descripción": g.detalle, "Pagado por": g.pagador || '-', 
-            "Monto (ARS)": g.precio 
-        }));
-
-        const worksheet = XLSX.utils.json_to_sheet(datosExcel);
-        const workbook = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(workbook, worksheet, "Gastos");
-        worksheet['!cols'] = [ { wch: 12 }, { wch: 18 }, { wch: 30 }, { wch: 18 }, { wch: 15 } ];
-        XLSX.writeFile(workbook, `Gastos_${desdeStr.replace(/\//g,'-')}_al_${hastaStr.replace(/\//g,'-')}.xlsx`);
-    };
 
 </script>
 </body>
