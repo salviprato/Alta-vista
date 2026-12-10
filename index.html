@@ -159,7 +159,7 @@
 
         <div class="export-toolbar">
             <h3>Exportar Registro</h3>
-            <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0;">Seleccione el mes y año. Los gastos se agrupan por rubro; el mes en curso incluye lo registrado hasta hoy.</p>
+            <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0;">Seleccione el mes y año. Cada rubro incluye su subtotal y el detalle de los gastos; el mes en curso incluye lo registrado hasta hoy.</p>
             <div class="export-controls">
                 <div class="form-group" style="margin: 0;">
                     <label for="exportar-periodo">Mes y año</label>
@@ -259,11 +259,16 @@
     const fechaGasto = gasto => gasto.fechaIso || String(gasto.fechaStr || '').split('/').reverse().join('-');
     const importeCentavos = gasto => Math.round((Number(gasto.precio) || 0) * 100);
     function compararGastos(a, b) {
+        return fechaGasto(b).localeCompare(fechaGasto(a))
+            || (Number(b.timestamp?.seconds) || 0) - (Number(a.timestamp?.seconds) || 0)
+            || (Number(b.timestamp?.nanoseconds) || 0) - (Number(a.timestamp?.nanoseconds) || 0)
+            || String(a.id || '').localeCompare(String(b.id || ''));
+    }
+    function compararGastosPorRubro(a, b) {
         const rubroA = obtenerRubro(a.categoria), rubroB = obtenerRubro(b.categoria);
         return rubroA.orden - rubroB.orden
             || rubroA.nombre.localeCompare(rubroB.nombre, 'es')
-            || fechaGasto(a).localeCompare(fechaGasto(b))
-            || String(a.id || '').localeCompare(String(b.id || ''));
+            || compararGastos(a, b);
     }
 
     function limpiarNumero(s) { return parseFloat(s.replace(/\./g, '').replace(',', '.')) || 0; }
@@ -428,7 +433,7 @@
 
     function agruparGastosDelMes(gastos, periodo, hoy) {
         const grupos = new Map();
-        for (const gasto of [...gastos].sort(compararGastos)) {
+        for (const gasto of [...gastos].sort(compararGastosPorRubro)) {
             const fecha = fechaGasto(gasto);
             const centavos = importeCentavos(gasto);
             if (fecha.slice(0, 7) !== periodo || fecha > hoy || centavos === 0) continue;
@@ -473,8 +478,17 @@
         minimumFractionDigits: 2, maximumFractionDigits: 2
     });
     function filasReporte(reporte) {
-        const filas = reporte.grupos.map(grupo => [grupo.nombre, grupo.centavos / 100]);
-        filas.push(['TOTAL DEL PERÍODO', reporte.centavos / 100]);
+        const filas = [];
+        reporte.grupos.forEach(grupo => {
+            filas.push({tipo: 'subtotal', celdas: ['Subtotal: ' + grupo.nombre, '', '', '', grupo.centavos / 100]});
+            grupo.gastos.forEach(gasto => {
+                filas.push({tipo: 'detalle', celdas: [
+                    '', fechaGasto(gasto).split('-').reverse().join('/'),
+                    gasto.detalle || '', gasto.pagador || '-', importeCentavos(gasto) / 100
+                ]});
+            });
+        });
+        filas.push({tipo: 'total', celdas: ['TOTAL DEL PERÍODO', '', '', '', reporte.centavos / 100]});
         return filas;
     }
 
@@ -496,16 +510,19 @@
                 documento.setTextColor(100);
                 documento.text(reporte.tituloPeriodo, 14, periodoY);
                 documento.autoTable({
-                    head: [['Rubro', 'Total (ARS)']],
-                    body: filas.map(fila => [fila[0], montoReporte(Math.round(fila[1] * 100))]),
+                    head: [['Rubro', 'Fecha', 'Descripción', 'Pagado por', 'Monto (ARS)']],
+                    body: filas.map(({celdas}) => [...celdas.slice(0, 4), montoReporte(Math.round(celdas[4] * 100))]),
                     startY: periodoY + 7,
+                    margin: {left: 14, right: 14},
+                    styles: {fontSize: 8, cellPadding: 2, overflow: 'linebreak'},
+                    rowPageBreak: 'avoid',
                     headStyles: {fillColor: [0, 0, 0]},
-                    columnStyles: {1: {halign: 'right'}},
+                    columnStyles: {0: {cellWidth: 32}, 1: {cellWidth: 22}, 2: {cellWidth: 73}, 3: {cellWidth: 25}, 4: {cellWidth: 30, halign: 'right'}},
                     didParseCell: celda => {
                         if (celda.section !== 'body') return;
-                        if (celda.row.index === filas.length - 1) {
+                        if (filas[celda.row.index].tipo !== 'detalle') {
                             celda.cell.styles.fontStyle = 'bold';
-                            celda.cell.styles.fillColor = [225, 225, 225];
+                            celda.cell.styles.fillColor = filas[celda.row.index].tipo === 'total' ? [205, 205, 205] : [235, 235, 235];
                         }
                     }
                 });
@@ -514,12 +531,12 @@
                 const worksheet = XLSX.utils.aoa_to_sheet([
                     ['Reporte: ' + reporte.nombreObra],
                     [reporte.tituloPeriodo], [],
-                    ['Rubro', 'Total (ARS)'],
-                    ...filas
+                    ['Rubro', 'Fecha', 'Descripción', 'Pagado por', 'Monto (ARS)'],
+                    ...filas.map(fila => fila.celdas)
                 ]);
-                worksheet['!cols'] = [{wch: 32}, {wch: 22}];
+                worksheet['!cols'] = [{wch: 32}, {wch: 14}, {wch: 80}, {wch: 22}, {wch: 22}];
                 filas.forEach((fila, indice) => {
-                    const celda = worksheet[XLSX.utils.encode_cell({r: indice + 4, c: 1})];
+                    const celda = worksheet[XLSX.utils.encode_cell({r: indice + 4, c: 4})];
                     if (celda) celda.z = '"$"#,##0.00';
                 });
                 const workbook = XLSX.utils.book_new();
